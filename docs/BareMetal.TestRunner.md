@@ -2,7 +2,7 @@
 
 > Tiny in-browser test runner with Jest-like assertions, hooks, mocks, and report formatting.
 
-**Size:** 17.71 KB source / 9.17 KB minified  
+**Size:** 47,119 bytes source / 33,920 bytes minified (gzip: 10,631 / 9,158 bytes).
 **Dependencies:** None; runs in a browser or jsdom-like environment
 
 ## Quick Start
@@ -61,7 +61,7 @@ Defines a test case.
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `name` | `string` | — | Test name |
-| `fn` | `Function` | — | Sync or async test body |
+| `fn` | `Function` | — | Sync, promise/async, or callback-style test body |
 | `timeout` | `number` | `5000` | Per-test timeout in milliseconds |
 
 Related helpers:
@@ -77,6 +77,10 @@ it('loads customers from the API', async () => {
   const rows = await loadCustomers();
   expect(rows).toHaveLength(3);
 }, 10000);
+
+it('supports callback-style async work', done => {
+  loadCustomers().then(() => done(), done);
+});
 ```
 
 ### `test(name, fn, timeout)` → `void`
@@ -106,7 +110,7 @@ Creates a chainable assertion object.
 |-------|------|---------|-------------|
 | `value` | `any` | — | Value, function, spy, or promise to assert against |
 
-Built-in matchers:
+Built-in synchronous matchers:
 
 - `not`
 - `toBe`, `toEqual`
@@ -115,9 +119,13 @@ Built-in matchers:
 - `toBeInstanceOf`
 - `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeCloseTo`
 - `toThrow`
-- `toHaveBeenCalled`, `toHaveBeenCalledTimes`, `toHaveBeenCalledWith`
-- `resolves.toBe`, `resolves.toEqual`
-- `rejects.toThrow`
+- `toHaveBeenCalled`, `toHaveBeenCalledTimes`, `toHaveBeenCalledWith`, `toHaveBeenLastCalledWith`
+- `toHaveReturned`, `toHaveReturnedTimes`, `toHaveReturnedWith`
+- `toMatchObject`
+
+Promise assertions support the same matchers through `resolves` and `rejects`; `rejects.toThrow` accepts an error constructor, message substring, or regular expression. A test must either return/await a promise or use its `done` callback, not both.
+
+Asymmetric matchers compose inside nested equality and partial-object assertions: `expect.any`, `expect.objectContaining`, `expect.arrayContaining`, `expect.stringContaining`, `expect.stringMatching`, and their `expect.not` forms.
 
 **Example:**
 ```js
@@ -159,17 +167,30 @@ Spy properties:
 
 | Property | Description |
 |----------|-------------|
-| `calls` | Array of argument arrays |
+| `mock.calls` / `calls` | Array of argument arrays |
+| `mock.contexts` | `this` value for each call |
+| `mock.instances` | Constructed instances |
+| `mock.results` | Return/throw record for each call |
 | `lastCall` | Most recent call arguments |
 | `returnValue` | Most recent return value |
 | `error` | Most recent thrown error |
-| `reset()` | Clears recorded state |
+| `mockClear()` / `reset()` | Clear recorded calls and results |
+| `mockReset()` | Clear history, one-time implementations, and implementation |
+| `mockImplementationOnce(fn)` | Queue one call-specific implementation |
+| `mockReturnValueOnce(value)` | Queue one call-specific return value |
+| `mockResolvedValue(value)` / `mockRejectedValue(value)` | Set promise-returning implementation |
+| `mockResolvedValueOnce(value)` / `mockRejectedValueOnce(value)` | Queue promise result |
+| `mockReturnThis()` | Return the call receiver |
+| `mockName(name)` / `getMockName()` | Set/read the mock's display name |
+
+`mock.clearAllMocks()`, `mock.resetAllMocks()`, and `mock.restoreAllMocks()` apply the corresponding operation to registered mocks/spies. `mock.spyOn(object, method)` wraps an existing method and restores its original property descriptor on restore.
 
 **Example:**
 ```js
 const save = BareMetal.TestRunner.mock.fn(record => ({ id: 42, ...record }));
 save({ name: 'Ada' });
 expect(save).toHaveBeenCalledWith({ name: 'Ada' });
+expect(save).toHaveReturnedWith(expect.objectContaining({ id: 42 }));
 ```
 
 ### `mock.fetch(responses)` → `Function`
@@ -188,6 +209,12 @@ const restoreFetch = BareMetal.TestRunner.mock.fetch({
   '/api/customers': { status: 200, json: [{ id: 1, name: 'Ada' }] }
 });
 ```
+
+### Fake timers
+
+`mock.useFakeTimers([initialTime])` replaces `setTimeout`, `setInterval`, and `Date` (and animation-frame functions when available). Advance the clock with `mock.advanceTimersByTime(ms)` or use `mock.runOnlyPendingTimers()` / `mock.runAllTimers()`. Async variants flush a promise microtask after advancing. `mock.clearAllTimers()`, `mock.getTimerCount()`, `mock.setSystemTime(time)`, and `mock.now()` inspect or control the fake clock. Always call `mock.useRealTimers()` in `finally` or teardown to restore native globals.
+
+Fake-timer controls throw when timers are not enabled. `runAllTimers()` is bounded and throws if recurring timers do not quiesce.
 
 ### `run(opts)` → `Promise<Result>`
 
