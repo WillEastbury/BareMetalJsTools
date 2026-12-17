@@ -84,7 +84,7 @@ const table = BareMetal.Template.buildTable({
 
 ### `buildInput(name, field)` → `HTMLElement`
 
-Builds the appropriate control for a single field. Supported types include text, number, textarea, select, boolean, file, `Country`, `Date`, `DateTime`, `Time`, `Email`, `Password`, and more.
+Builds the appropriate control for a single field. Supported types include text, number, textarea, select, boolean, file, `Country`, `Date`, `DateTime`, `Time`, `Email`, `Password`, `Otp` (digit OTP / one-time code with `autocomplete=one-time-code`), and more.
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -123,11 +123,14 @@ BareMetal.Template.buildLabel('firstName', {}); // label text becomes "first Nam
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `type` | string | `text` | Field type. Special values include `boolean`, `textarea`, `select`, `Country`, `file`, `Date`, `DateTime`, `Email`, `Password`, `Integer`, `Decimal`, `Money`, `Phone`, and `Url`. |
+| `type` | string | `text` | Field type. Special values include `boolean`, `textarea`, `select`, `Country`, `file`, `Date`, `DateTime`, `Email`, `Password`, `Otp`, `Integer`, `Decimal`, `Money`, `Phone`, and `Url`. |
 | `label` | string | derived from name | Visible label text. |
 | `required` | boolean | `false` | Marks the field as required. |
 | `placeholder` | string | — | Input placeholder. |
 | `readonly` | boolean | `false` | Disables the field and applies a muted class. |
+| `maxLength` | number | — | Applied to text-like inputs (`Otp` defaults to 8 when unset). |
+| `pattern` | string | — | HTML `pattern` attribute (OTP defaults to `[0-9]*`). |
+| `inputMode` / `autocomplete` | string | — | Passed through to the input when set. |
 | `rows` | number | `3` | Textarea rows. |
 | `options` | array | `[]` | Select options as strings or `{ value, label }` objects. |
 | `accept` | string | — | Accepted MIME types for file inputs. |

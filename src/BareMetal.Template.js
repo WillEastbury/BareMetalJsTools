@@ -10,7 +10,7 @@ BareMetal.Template = (() => {
     'datetime-local': 'datetime-local', time: 'time', password: 'password',
     Integer: 'number', Decimal: 'number', Money: 'number',
     Email: 'email', DateTime: 'datetime-local', Date: 'date', Time: 'time',
-    Password: 'password', Url: 'text', Phone: 'tel'
+    Password: 'password', Url: 'text', Phone: 'tel', Otp: 'text'
   };
   const COUNTRY_OPTIONS = [
     ['','— Select —'],['AF','Afghanistan'],['AL','Albania'],['DZ','Algeria'],['AR','Argentina'],['AU','Australia'],
@@ -51,6 +51,17 @@ BareMetal.Template = (() => {
     } else if (f.type === 'file') {
       inp = mk('input', { type: 'file', className: 'fc' });
       if (f.accept) inp.accept = f.accept;
+    } else if (f.type === 'Otp') {
+      /* One-time code: short digit group, SMS/authenticator autofill. */
+      inp = mk('input', {
+        className: 'fc bm-otp',
+        type: 'text',
+        inputMode: 'numeric',
+        autocomplete: 'one-time-code',
+        spellcheck: false
+      });
+      inp.setAttribute('pattern', f.pattern || '[0-9]*');
+      if (f.maxLength == null) inp.maxLength = 8;
     } else if (f.type === 'many-select' || f.type === 'many-checklist') {
       inp = f.type === 'many-select'
         ? mk('select', { className: 'fsl', multiple: true })
@@ -68,6 +79,11 @@ BareMetal.Template = (() => {
     inp.setAttribute('m-value', name);
     if (f.required) inp.required = true;
     if (f.placeholder) inp.placeholder = f.placeholder;
+    if (f.maxLength != null && f.maxLength > 0 && 'maxLength' in inp)
+      inp.maxLength = f.maxLength | 0;
+    if (f.pattern && f.type !== 'Otp') inp.setAttribute('pattern', f.pattern);
+    if (f.inputMode && f.type !== 'Otp') inp.inputMode = f.inputMode;
+    if (f.autocomplete && f.type !== 'Otp') inp.autocomplete = f.autocomplete;
     if (f.readonly) { inp.disabled = true; inp.classList.add('bg-lt'); }
     return inp;
   }
