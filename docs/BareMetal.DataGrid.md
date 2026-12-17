@@ -1,18 +1,59 @@
 # BareMetal.DataGrid
 
-Browser-native table for large datasets. It virtualizes the rendered rows, supports local or server-side paging, and provides selection and bulk-edit hooks without a runtime dependency.
+Dual-mode browser table (non-breaking):
+
+- **Matrix (default)** — filter/sort, row Open/Edit/Delete, `setRows` / `selectedRow` / `advancedFilter`. Used by PicoFrame App matrices.
+- **Virtual** — selected when `options.fetchPage` is a function, `virtual === true`, or `viewportHeight` is set. Server/local paging with bulk-edit hooks.
+
+`idKey` ↔ `keyField` alias both ways.
 
 ## Load
 
 ```html
 <script src="src/BareMetal.DataGrid.js"></script>
+<!-- or .min.js -->
 ```
 
-## Public API
+## Mode selection
+
+`BareMetal.DataGrid.create(target, options)` returns the matrix API unless virtual mode is requested as above.
+
+## Matrix API (default)
 
 ### `create(target, options)`
 
-Creates a grid and returns `el`, `ready`, and its grid controls.
+Common options: `idKey` / `keyField`, `columns`, `rows`, `onOpen` / `onEdit` / `onDelete`, `pageSize`.
+
+### Instance
+
+| Method | Role |
+|--------|------|
+| `setRows(rows)` | Replace rows and re-render |
+| `selected()` / `selectedRow()` | Current selection |
+| `filter` / `advancedFilter` / `sort` | Page-local controls |
+| `columns([next])` | Getter/setter for column defs |
+| `refresh()` | Re-paint |
+
+Bool columns (`col.type === "boolean"` / `"bool"`) render as disabled checkboxes.
+
+```js
+const grid = BareMetal.DataGrid.create(host, {
+  idKey: 'Id',
+  columns: [
+    { key: 'Name', label: 'Name', sortable: true },
+    { key: 'Active', label: 'Active', type: 'boolean' }
+  ],
+  rows: items,
+  onOpen: (id) => openRecord(id)
+});
+grid.setRows(nextItems);
+```
+
+## Virtual API
+
+### `create(target, options)` with `fetchPage` / `viewportHeight` / `virtual:true`
+
+Returns `el`, `ready`, and virtual controls.
 
 ### `grid.loadPage(page)`
 
@@ -54,7 +95,7 @@ Optimistically patches selected records and resolves after `onBulkEdit` complete
 
 Aborts an in-flight page request and removes the grid element.
 
-## Create a local grid
+## Create a local virtual grid
 
 ```js
 const grid = BareMetal.DataGrid.create('#orders', {
