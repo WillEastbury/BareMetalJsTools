@@ -5,6 +5,9 @@ BareMetal.TestRunner = (function () {
   'use strict';
 
   var g = typeof globalThis !== 'undefined' ? globalThis : window;
+  var realSetTimeout = g.setTimeout;
+  var realClearTimeout = g.clearTimeout;
+  var realDateNow = Date.now.bind(Date);
   var root = makeSuite('', null);
   var cur = root;
   var registrationErrors = [];
@@ -37,9 +40,27 @@ BareMetal.TestRunner = (function () {
     var ak;
     var bk;
     var i;
+    var found;
     if (Object.is(a, b)) return true;
+    if (b && b.$$asymmetric === 'not') return !eq(a, b.value, s);
+    if (a instanceof WeakMap || b instanceof WeakMap || a instanceof WeakSet || b instanceof WeakSet ||
+        a instanceof Promise || b instanceof Promise) return false;
     if (b && b.$$asymmetric === 'any') {
-      return a != null && (b.ctor ? a instanceof b.ctor || a.constructor === b.ctor : true);
+      if (a == null) return false;
+      if (!b.ctor) return true;
+      if (b.ctor === String) return typeof a === 'string';
+      if (b.ctor === Number) return typeof a === 'number';
+      if (b.ctor === Boolean) return typeof a === 'boolean';
+      if (b.ctor === Function) return typeof a === 'function';
+      if (b.ctor === Object) return typeof a === 'object';
+      if (b.ctor === Array) return Array.isArray(a);
+      return a instanceof b.ctor;
+    }
+    if (b && b.$$asymmetric === 'stringContaining') return typeof a === 'string' && a.indexOf(b.value) > -1;
+    if (b && b.$$asymmetric === 'stringMatching') {
+      if (typeof a !== 'string') return false;
+      b.value.lastIndex = 0;
+      return b.value.test(a);
     }
     if (b && b.$$asymmetric === 'arrayContaining') {
       if (!Array.isArray(a)) return false;
@@ -56,12 +77,57 @@ BareMetal.TestRunner = (function () {
       return true;
     }
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    if (a instanceof Date && b instanceof Date) return Object.is(a.getTime(), b.getTime());
     if (a instanceof RegExp && b instanceof RegExp) return a.source === b.source && a.flags === b.flags;
+    if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
+      if (!(a instanceof ArrayBuffer) || !(b instanceof ArrayBuffer) || a.byteLength !== b.byteLength) return false;
+      var leftBytes = new Uint8Array(a);
+      var rightBytes = new Uint8Array(b);
+      for (i = 0; i < leftBytes.length; i++) if (leftBytes[i] !== rightBytes[i]) return false;
+      return true;
+    }
+    if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+      if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b) || a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
+      var leftView = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+      var rightView = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+      for (i = 0; i < leftView.length; i++) if (leftView[i] !== rightView[i]) return false;
+      return true;
+    }
     s = s || new WeakMap();
-    if (s.get(a) === b) return true;
+    if (s.has(a)) return s.get(a) === b;
     s.set(a, b);
+    if (a instanceof Error || b instanceof Error) {
+      if (!(a instanceof Error) || !(b instanceof Error) || a.name !== b.name ||
+          a.message !== b.message || !eq(a.cause, b.cause, s)) return false;
+    }
     if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (a instanceof Map || b instanceof Map) {
+      if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false;
+      var rightEntries = Array.from(b.entries());
+      for (var entry of a.entries()) {
+        found = -1;
+        for (i = 0; i < rightEntries.length; i++) {
+          if (eq(entry[0], rightEntries[i][0], s) && eq(entry[1], rightEntries[i][1], s)) { found = i; break; }
+        }
+        if (found < 0) return false;
+        rightEntries.splice(found, 1);
+      }
+      return true;
+    }
+    if (a instanceof Set || b instanceof Set) {
+      if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false;
+      var rightValues = Array.from(b.values());
+      for (var value of a.values()) {
+        found = -1;
+        for (i = 0; i < rightValues.length; i++) {
+          if (eq(value, rightValues[i], s)) { found = i; break; }
+        }
+        if (found < 0) return false;
+        rightValues.splice(found, 1);
+      }
+      return true;
+    }
     if (Array.isArray(a)) {
       if (a.length !== b.length) return false;
       for (i = 0; i < a.length; i++) if (!eq(a[i], b[i], s)) return false;
@@ -105,7 +171,7 @@ BareMetal.TestRunner = (function () {
         done(!v, 'Expected value to' + (neg ? ' not' : '') + ' be falsy');
       },
       toContain: function (x) {
-        var ok = typeof v === 'string' ? v.indexOf(x) > -1 : Array.isArray(v) && v.indexOf(x) > -1;
+        var ok = typeof v === 'string' ? v.indexOf(x) > -1 : Array.isArray(v) && v.some(function (item) { return eq(item, x); });
         done(ok, 'Expected ' + printable(v) + ' to' + (neg ? ' not' : '') + ' contain ' + printable(x));
       },
       toThrow: function (m) {
@@ -118,6 +184,10 @@ BareMetal.TestRunner = (function () {
             err = e;
             if (!m) ok = true;
             else if (typeof m === 'function') ok = e instanceof m;
+            else if (m instanceof RegExp) {
+              m.lastIndex = 0;
+              ok = m.test(String(e && e.message || e));
+            }
             else ok = String(e && e.message || e).indexOf(m) > -1;
           }
         }
@@ -152,6 +222,7 @@ BareMetal.TestRunner = (function () {
         done(Number.isNaN(v), 'Expected value to' + (neg ? ' not' : '') + ' be NaN');
       },
       toMatch: function (x) {
+        if (x instanceof RegExp) x.lastIndex = 0;
         var ok = x instanceof RegExp ? x.test(v) : String(v).indexOf(x) > -1;
         done(ok, 'Expected ' + printable(v) + ' to' + (neg ? ' not' : '') + ' match ' + printable(x));
       },
@@ -189,16 +260,26 @@ BareMetal.TestRunner = (function () {
         var ok = c.some(function (call) { return eq(call, args); });
         done(ok, 'Expected spy to' + (neg ? ' not' : '') + ' have been called with ' + printable(args));
       },
+      toHaveBeenLastCalledWith: function () {
+        var args = Array.prototype.slice.call(arguments);
+        var c = v && v.calls || [];
+        done(c.length > 0 && eq(c[c.length - 1], args), 'Expected spy to' + (neg ? ' not' : '') + ' have last been called with ' + printable(args));
+      },
+      toHaveReturned: function () {
+        var results = v && v.mock && v.mock.results || [];
+        done(results.some(function (result) { return result.type === 'return'; }), 'Expected spy to' + (neg ? ' not' : '') + ' have returned');
+      },
+      toHaveReturnedWith: function (expected) {
+        var results = v && v.mock && v.mock.results || [];
+        done(results.some(function (result) { return result.type === 'return' && eq(result.value, expected); }), 'Expected spy to' + (neg ? ' not' : '') + ' have returned ' + printable(expected));
+      },
+      toHaveReturnedTimes: function (count) {
+        var results = v && v.mock && v.mock.results || [];
+        done(results.filter(function (result) { return result.type === 'return'; }).length === count, 'Expected spy to' + (neg ? ' not' : '') + ' have returned ' + count + ' times');
+      },
       toMatchObject: function (x) {
         function match(a, b) {
-          if (b && b.$$asymmetric === 'any') return a == null ? false : (b.ctor ? a instanceof b.ctor || a.constructor === b.ctor : true);
-          if (b && b.$$asymmetric === 'objectContaining') return match(a, b.value);
-          if (b && b.$$asymmetric === 'arrayContaining') {
-            if (!Array.isArray(a)) return false;
-            return (b.value || []).every(function (item) {
-              return a.some(function (el) { return match(el, item); });
-            });
-          }
+          if (b && b.$$asymmetric) return eq(a, b);
           if (typeof b !== 'object' || b === null) return eq(a, b);
           if (a == null || typeof a !== 'object') return false;
           var keys = Object.keys(b);
@@ -210,21 +291,8 @@ BareMetal.TestRunner = (function () {
         }
         done(match(v, x), 'Expected ' + printable(v) + ' to' + (neg ? ' not' : '') + ' match object ' + printable(x));
       },
-      get resolves() {
-        return {
-          toBe: async function (x) { var r = await v; done(Object.is(r, x), 'Expected resolved ' + printable(r) + ' to' + (neg ? ' not' : '') + ' be ' + printable(x)); },
-          toEqual: async function (x) { var r = await v; done(eq(r, x), 'Expected resolved ' + printable(r) + ' to' + (neg ? ' not' : '') + ' equal ' + printable(x)); }
-        };
-      },
-      get rejects() {
-        return {
-          toThrow: async function (m) {
-            var ok = false;
-            try { await v; } catch (e) { ok = !m || String(e && e.message || e).indexOf(m) > -1; }
-            done(ok, 'Expected promise to' + (neg ? ' not' : '') + ' reject' + (m ? ' with ' + printable(m) : ''));
-          }
-        };
-      }
+      get resolves() { return asyncChain(v, false, neg); },
+      get rejects() { return asyncChain(v, true, neg); }
     };
     function done(ok, msg) {
       ok = neg ? !ok : ok;
@@ -232,18 +300,75 @@ BareMetal.TestRunner = (function () {
       if (!ok) fail(msg);
       return api;
     }
+
+    function asyncChain(value, rejects, initialNeg) {
+      var neg = initialNeg;
+      var asyncApi = {};
+      Object.defineProperty(asyncApi, 'not', {
+        get: function () { neg = !neg; return asyncApi; }
+      });
+      var methods = [
+        'toBe', 'toEqual', 'toBeTruthy', 'toBeFalsy', 'toContain', 'toThrow',
+        'toBeInstanceOf', 'toBeGreaterThan', 'toBeGreaterThanOrEqual', 'toBeLessThan',
+        'toBeLessThanOrEqual', 'toBeNull', 'toBeUndefined', 'toBeDefined', 'toBeNaN',
+        'toMatch', 'toHaveLength', 'toHaveProperty', 'toBeCloseTo',
+        'toHaveBeenCalled', 'toHaveBeenCalledTimes', 'toHaveBeenCalledWith',
+        'toHaveBeenLastCalledWith', 'toHaveReturned', 'toHaveReturnedWith',
+        'toHaveReturnedTimes', 'toMatchObject'
+      ];
+      methods.forEach(function (name) {
+        asyncApi[name] = async function () {
+          var args = arguments;
+          var settled;
+          var didReject = false;
+          var assertionPassed = false;
+          try { settled = await value; } catch (error) { settled = error; didReject = true; }
+          var expectedSettlement = didReject === rejects;
+          if (expectedSettlement) {
+            if (rejects && name === 'toThrow') {
+              var expected = args[0];
+              var message = String(settled && settled.message || settled);
+              if (expected instanceof RegExp) expected.lastIndex = 0;
+              assertionPassed = expected === undefined ||
+                (typeof expected === 'string' && message.indexOf(expected) > -1) ||
+                (expected instanceof RegExp && expected.test(message)) ||
+                (typeof expected === 'function' && settled instanceof expected);
+            } else {
+              try {
+                var assertion = chain(settled);
+                assertion[name].apply(assertion, args);
+                assertionPassed = true;
+              } catch (_) {
+                assertionPassed = false;
+              }
+            }
+          }
+          var ok = expectedSettlement && (neg ? !assertionPassed : assertionPassed);
+          var wasNegated = neg;
+          neg = false;
+          if (!ok) {
+            fail(rejects
+              ? 'Expected promise to' + (wasNegated ? ' not' : '') + ' reject as asserted'
+              : 'Expected promise to' + (wasNegated ? ' not' : '') + ' resolve as asserted');
+          }
+        };
+      });
+      return asyncApi;
+    }
     return api;
   }
 
   function addTest(name, fn, mode, timeout) {
-    cur.tests.push({ name: name || 'test', fn: typeof fn === 'function' ? fn : noop, skip: mode === 'skip', only: mode === 'only', timeout: timeout || 5000 });
+    cur.tests.push({ name: name || 'test', fn: typeof fn === 'function' ? fn : noop, skip: mode === 'skip', only: mode === 'only', timeout: timeout === undefined ? 5000 : timeout });
   }
 
   function hasOnly(s) {
+    if (s.skipped) return false;
     return s.only || s.tests.some(function (t) { return t.only; }) || s.suites.some(hasOnly);
   }
 
   function hasSelected(s, onlyMode) {
+    if (s.skipped) return false;
     if (s.only) return true;
     return s.tests.some(function (t) { return onlyMode ? t.only : true; }) || s.suites.some(function (x) { return hasSelected(x, onlyMode); });
   }
@@ -267,6 +392,41 @@ BareMetal.TestRunner = (function () {
 
   function matchGrep(name) {
     return !_opts.grep || _opts.grep.test(name);
+  }
+
+  function runBody(t, ctx) {
+    if (t.fn.length === 0) return call(t.fn, ctx);
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var callbackCalled = false;
+      var synchronous = true;
+      var callbackError;
+      function finish(error) {
+        if (settled) return;
+        settled = true;
+        if (error) reject(error);
+        else resolve();
+      }
+      function done(error) {
+        if (callbackCalled || settled) return;
+        callbackCalled = true;
+        callbackError = error;
+        if (!synchronous) finish(error);
+      }
+      try {
+        var returned = t.fn.call(ctx, done);
+        synchronous = false;
+        if (returned && typeof returned.then === 'function') {
+          Promise.resolve(returned).catch(noop);
+          finish(new Error('A test cannot use both a done callback and return a promise'));
+        } else if (callbackCalled) {
+          finish(callbackError);
+        }
+      } catch (error) {
+        synchronous = false;
+        finish(error);
+      }
+    });
   }
 
   async function runTest(chainSuites, t, res, onlyMode) {
@@ -310,13 +470,20 @@ BareMetal.TestRunner = (function () {
     while (attempts <= maxRetries) {
       ok = true;
       err = null;
-      start = Date.now();
+      start = realDateNow();
       try {
         await runHooks(be, ctx);
-        await Promise.race([
-          call(t.fn, ctx),
-          new Promise(function (_, rej) { setTimeout(function () { rej(new Error('Test timed out after ' + t.timeout + 'ms')); }, t.timeout); })
-        ]);
+        var timeoutId;
+        try {
+          await Promise.race([
+            runBody(t, ctx),
+            new Promise(function (_, rej) {
+              timeoutId = realSetTimeout(function () { rej(new Error('Test timed out after ' + t.timeout + 'ms')); }, t.timeout);
+            })
+          ]);
+        } finally {
+          if (timeoutId !== undefined) realClearTimeout(timeoutId);
+        }
       } catch (e) {
         ok = false;
         err = e;
@@ -327,7 +494,7 @@ BareMetal.TestRunner = (function () {
         ok = false;
         err = err || e2;
       }
-      duration = Date.now() - start;
+      duration = realDateNow() - start;
       if (ok || attempts >= maxRetries) break;
       attempts++;
     }
@@ -354,27 +521,49 @@ BareMetal.TestRunner = (function () {
     else if (event === 'pending' && g.console && console.log) console.log('○ ' + data.name + ' (pending)');
   }
 
-  async function runSuite(s, chainSuites, res, onlyMode) {
+  function addSkippedSuite(s, chainSuites, res) {
+    var fullChain = chainSuites.concat(s);
+    var prefix = fullChain.map(function (suite) { return suite.name; }).filter(Boolean);
+    s.tests.forEach(function (testCase) {
+      var name = prefix.concat(testCase.name).join(' > ');
+      res.skipped++;
+      res.results.push({ name: name, status: 'skipped', duration: 0 });
+      emit(res, 'skip', { name: name });
+    });
+    s.suites.forEach(function (child) { addSkippedSuite(child, fullChain, res); });
+  }
+
+  async function runSuite(s, chainSuites, res, onlyMode, selectedAncestor) {
     var next = chainSuites.concat(s);
     var i;
+    var selected = !!selectedAncestor || s.only;
     if (res.bail) return;
     if (s.skipped) {
-      for (i = 0; i < s.tests.length; i++) { res.skipped++; res.results.push({ name: s.tests[i].name, status: 'skipped', duration: 0 }); }
-      for (i = 0; i < s.suites.length; i++) await runSuite(s.suites[i], next, res, onlyMode);
+      addSkippedSuite(s, chainSuites, res);
       return;
     }
-    if (!hasSelected(s, onlyMode)) return;
+    if (onlyMode && !selected && !hasSelected(s, true)) {
+      addSkippedSuite(s, chainSuites, res);
+      return;
+    }
     try {
       await runHooks(s.ba, { suite: s.name });
     } catch (e) {
       res.failed++;
-      res.results.push({ name: next.map(function (x) { return x.name; }).filter(Boolean).join(' > '), status: 'failed', error: e });
+      var beforeFailure = { name: next.map(function (x) { return x.name; }).filter(Boolean).join(' > ') + ' (beforeAll)', status: 'failed', error: e };
+      res.results.push(beforeFailure);
+      emit(res, 'fail', beforeFailure);
     }
-    for (i = 0; i < s.tests.length; i++) await runTest(next, s.tests[i], res, onlyMode);
-    for (i = 0; i < s.suites.length; i++) await runSuite(s.suites[i], next, res, onlyMode);
+    for (i = 0; i < s.tests.length; i++) await runTest(next, s.tests[i], res, onlyMode && !selected);
+    for (i = 0; i < s.suites.length; i++) await runSuite(s.suites[i], next, res, onlyMode, selected);
     try {
       await runHooks(s.aa, { suite: s.name });
-    } catch (_) {}
+    } catch (e2) {
+      res.failed++;
+      var afterFailure = { name: next.map(function (x) { return x.name; }).filter(Boolean).join(' > ') + ' (afterAll)', status: 'failed', error: e2 };
+      res.results.push(afterFailure);
+      emit(res, 'fail', afterFailure);
+    }
   }
 
   function pick(map, url) {
@@ -537,6 +726,15 @@ BareMetal.TestRunner = (function () {
   expect.any = function (ctor) { return { $$asymmetric: 'any', ctor: ctor }; };
   expect.objectContaining = function (obj) { return { $$asymmetric: 'objectContaining', value: obj }; };
   expect.arrayContaining = function (arr) { return { $$asymmetric: 'arrayContaining', value: arr }; };
+  expect.stringContaining = function (text) { return { $$asymmetric: 'stringContaining', value: String(text) }; };
+  expect.stringMatching = function (pattern) { return { $$asymmetric: 'stringMatching', value: pattern instanceof RegExp ? pattern : new RegExp(pattern) }; };
+  expect.not = {
+    any: function (ctor) { return { $$asymmetric: 'not', value: expect.any(ctor) }; },
+    objectContaining: function (obj) { return { $$asymmetric: 'not', value: expect.objectContaining(obj) }; },
+    arrayContaining: function (arr) { return { $$asymmetric: 'not', value: expect.arrayContaining(arr) }; },
+    stringContaining: function (text) { return { $$asymmetric: 'not', value: expect.stringContaining(text) }; },
+    stringMatching: function (pattern) { return { $$asymmetric: 'not', value: expect.stringMatching(pattern) }; }
+  };
 
   /**
    * Registers a beforeEach hook.
@@ -570,6 +768,7 @@ BareMetal.TestRunner = (function () {
     push(cur.aa, fn);
   }
 
+  var _mocks = [];
   var mock = {
     /**
      * Creates a function spy.
@@ -579,36 +778,59 @@ BareMetal.TestRunner = (function () {
     fn: function (impl) {
       var spy = function () {
         var args = Array.prototype.slice.call(arguments);
-        spy.calls.push(args);
+        var result = { type: 'incomplete', value: undefined };
+        spy.mock.calls.push(args);
+        spy.mock.contexts.push(this);
+        if (typeof new.target !== 'undefined' && new.target) spy.mock.instances.push(this);
+        spy.mock.results.push(result);
+        spy.calls = spy.mock.calls;
         spy.lastCall = args;
         try {
           if (spy._once && spy._once.length) {
-            spy.returnValue = spy._once.shift()();
+            spy.returnValue = spy._once.shift().apply(this, args);
+            result.type = 'return';
+            result.value = spy.returnValue;
             return spy.returnValue;
           }
           spy.returnValue = typeof spy.impl === 'function' ? spy.impl.apply(this, args) : undefined;
+          result.type = 'return';
+          result.value = spy.returnValue;
           return spy.returnValue;
         } catch (e) {
           spy.error = e;
+          result.type = 'throw';
+          result.value = e;
           throw e;
         }
       };
       spy.impl = impl;
-      spy.calls = [];
       spy._once = [];
       spy.lastCall = null;
       spy.returnValue = undefined;
       spy.error = null;
-      Object.defineProperty(spy, 'mock', {
-        get: function () { return { calls: spy.calls }; }
-      });
-      spy.reset = function () {
-        spy.calls = [];
+      spy.mock = { calls: [], contexts: [], instances: [], results: [] };
+      spy.calls = spy.mock.calls;
+      spy._mockName = 'jest.fn()';
+      spy.mockClear = function () {
+        spy.mock.calls.length = 0;
+        spy.mock.contexts.length = 0;
+        spy.mock.instances.length = 0;
+        spy.mock.results.length = 0;
         spy.lastCall = null;
         spy.returnValue = undefined;
         spy.error = null;
         return spy;
       };
+      spy.reset = spy.mockClear;
+      spy.mockReset = function () {
+        spy.mockClear();
+        spy._once.length = 0;
+        spy.impl = undefined;
+        return spy;
+      };
+      spy.getMockName = function () { return spy._mockName; };
+      spy.mockName = function (name) { spy._mockName = String(name); return spy; };
+      spy.mockImplementationOnce = function (fn) { spy._once.push(fn); return spy; };
       spy.mockReturnValue = function (val) {
         spy.impl = function () { return val; };
         return spy;
@@ -626,13 +848,19 @@ BareMetal.TestRunner = (function () {
         return spy;
       };
       spy.mockReturnValueOnce = function (val) {
-        spy._once.push(function () { return val; });
-        return spy;
+        return spy.mockImplementationOnce(function () { return val; });
       };
       spy.mockResolvedValueOnce = function (val) {
-        spy._once.push(function () { return Promise.resolve(val); });
+        return spy.mockImplementationOnce(function () { return Promise.resolve(val); });
+      };
+      spy.mockRejectedValueOnce = function (val) {
+        return spy.mockImplementationOnce(function () { return Promise.reject(val); });
+      };
+      spy.mockReturnThis = function () {
+        spy.impl = function () { return this; };
         return spy;
       };
+      _mocks.push(spy);
       return spy;
     },
     /**
@@ -647,13 +875,12 @@ BareMetal.TestRunner = (function () {
       g.fetch = function (url, opts) {
         var u = String(url || '');
         var spec = list ? (list.length ? list.shift() : undefined) : pick(responses || {}, u);
-        try {
-          if (spec instanceof Error) return Promise.reject(spec);
-          if (typeof spec === 'function') spec = spec(u, opts);
-          return Promise.resolve(pack(spec, u));
-        } catch (e) {
-          return Promise.reject(e);
-        }
+        try { if (typeof spec === 'function') spec = spec(u, opts); }
+        catch (e) { return Promise.reject(e); }
+        return Promise.resolve(spec).then(function (resolved) {
+          if (resolved instanceof Error) throw resolved;
+          return pack(resolved, u);
+        });
       };
       return function () {
         if (had) g.fetch = old;
@@ -687,9 +914,9 @@ BareMetal.TestRunner = (function () {
       runGeneration: runGeneration
     };
     var onlyMode = hasOnly(root);
-    var start = Date.now();
+    var start = realDateNow();
     await runSuite(root, [], res, onlyMode);
-    res.duration = Date.now() - start;
+    res.duration = realDateNow() - start;
     res.total = res.passed + res.failed + res.skipped + res.pending;
     if (res.total === 0) {
       res.failed += 1;
@@ -827,20 +1054,200 @@ BareMetal.TestRunner = (function () {
 
   var _restores = [];
   mock.spyOn = function (obj, method) {
-    var orig = obj[method];
-    var spy = mock.fn(typeof orig === 'function' ? orig : function () { return orig; });
-    obj[method] = spy;
-    spy.mockRestore = function () { obj[method] = orig; };
+    var ownDescriptor = Object.getOwnPropertyDescriptor(obj, method);
+    var original = obj[method];
+    if (typeof original !== 'function') throw new TypeError('mock.spyOn target must be a function');
+    if (ownDescriptor && !ownDescriptor.configurable && !ownDescriptor.writable) {
+      throw new TypeError('mock.spyOn target is not configurable');
+    }
+    var spy = mock.fn(function () { return original.apply(this, arguments); });
+    if (ownDescriptor && !Object.prototype.hasOwnProperty.call(ownDescriptor, 'value')) {
+      throw new TypeError('mock.spyOn supports methods, not accessors');
+    }
+    Object.defineProperty(obj, method, {
+      configurable: ownDescriptor ? ownDescriptor.configurable : true,
+      enumerable: ownDescriptor ? ownDescriptor.enumerable : true,
+      writable: ownDescriptor ? ownDescriptor.writable : true,
+      value: spy
+    });
+    spy.mockRestore = function () {
+      if (ownDescriptor) Object.defineProperty(obj, method, ownDescriptor);
+      else delete obj[method];
+      return obj;
+    };
     _restores.push(spy.mockRestore);
     return spy;
+  };
+  mock.clearAllMocks = function () {
+    _mocks.forEach(function (spy) { spy.mockClear(); });
+  };
+  mock.resetAllMocks = function () {
+    _mocks.forEach(function (spy) { spy.mockReset(); });
   };
   mock.restoreAllMocks = function () {
     while (_restores.length) _restores.pop()();
   };
-  mock.resetModules = function () {};
-  mock.useFakeTimers = function () {};
-  mock.useRealTimers = function () {};
-  mock.advanceTimersByTime = function () {};
+
+  var fakeClock = null;
+  mock.useFakeTimers = function (now) {
+    if (fakeClock) return mock;
+    var nativeDate = g.Date;
+    var currentTime = now instanceof Date ? now.getTime() : (typeof now === 'number' ? now : realDateNow());
+    var nextId = 1;
+    var timers = [];
+    var original = {
+      setTimeout: g.setTimeout,
+      clearTimeout: g.clearTimeout,
+      setInterval: g.setInterval,
+      clearInterval: g.clearInterval,
+      requestAnimationFrame: g.requestAnimationFrame,
+      cancelAnimationFrame: g.cancelAnimationFrame,
+      Date: nativeDate
+    };
+    function schedule(callback, delay, interval, args) {
+      if (typeof callback !== 'function') throw new TypeError('Timer callback must be a function');
+      var id = nextId++;
+      timers.push({ id: id, due: currentTime + Math.max(0, Number(delay) || 0), interval: interval, callback: callback, args: args });
+      return id;
+    }
+    function removeTimer(id) {
+      timers = timers.filter(function (timer) { return timer.id !== id; });
+    }
+    function nextTimer(deadline, ids) {
+      var selected = null;
+      timers.forEach(function (timer) {
+        if (timer.due > deadline || (ids && ids.indexOf(timer.id) < 0)) return;
+        if (!selected || timer.due < selected.due || (timer.due === selected.due && timer.id < selected.id)) selected = timer;
+      });
+      return selected;
+    }
+    function runUntil(deadline, ids, limit) {
+      var count = 0;
+      var timer;
+      while ((timer = nextTimer(deadline, ids))) {
+        if (++count > limit) throw new Error('Fake timer limit exceeded');
+        currentTime = timer.due;
+        if (timer.interval) timer.due += timer.interval;
+        else removeTimer(timer.id);
+        timer.callback.apply(g, timer.args);
+      }
+      currentTime = deadline;
+    }
+    function FakeDate() {
+      var args = Array.prototype.slice.call(arguments);
+      if (!(this instanceof FakeDate)) return new nativeDate(currentTime).toString();
+      if (args.length === 0) return new nativeDate(currentTime);
+      return new (Function.prototype.bind.apply(nativeDate, [null].concat(args)))();
+    }
+    FakeDate.prototype = nativeDate.prototype;
+    FakeDate.now = function () { return currentTime; };
+    FakeDate.parse = nativeDate.parse;
+    FakeDate.UTC = nativeDate.UTC;
+    g.setTimeout = function (callback, delay) {
+      return schedule(callback, delay, 0, Array.prototype.slice.call(arguments, 2));
+    };
+    g.clearTimeout = removeTimer;
+    g.setInterval = function (callback, delay) {
+      var interval = Math.max(1, Number(delay) || 0);
+      return schedule(callback, interval, interval, Array.prototype.slice.call(arguments, 2));
+    };
+    g.clearInterval = removeTimer;
+    if (typeof original.requestAnimationFrame === 'function') {
+      g.requestAnimationFrame = function (callback) {
+        return schedule(function () { callback(currentTime); }, 16, 0, []);
+      };
+      g.cancelAnimationFrame = removeTimer;
+    }
+    g.Date = FakeDate;
+    fakeClock = {
+      now: function () { return currentTime; },
+      advance: function (ms) {
+        if (ms < 0) throw new RangeError('Cannot move fake time backwards');
+        runUntil(currentTime + ms, null, 100000);
+      },
+      runPending: function () {
+        var pending = timers.slice().sort(function (a, b) { return a.due - b.due || a.id - b.id; });
+        var deadline = currentTime;
+        pending.forEach(function (scheduled) {
+          var timer = null;
+          for (var i = 0; i < timers.length; i++) {
+            if (timers[i].id === scheduled.id) { timer = timers[i]; break; }
+          }
+          if (!timer) return;
+          currentTime = Math.max(currentTime, timer.due);
+          deadline = Math.max(deadline, currentTime);
+          if (timer.interval) timer.due += timer.interval;
+          else removeTimer(timer.id);
+          timer.callback.apply(g, timer.args);
+        });
+        currentTime = deadline;
+      },
+      runAll: function () {
+        var count = 0;
+        while (timers.length) {
+          if (++count > 1000) throw new Error('Fake timer limit exceeded; recurring timers may be pending');
+          runUntil(nextTimer(Infinity).due, null, 100000);
+        }
+      },
+      clear: function () { timers.length = 0; },
+      count: function () { return timers.length; },
+      setNow: function (value) {
+        var timestamp = value instanceof Date ? value.getTime() : Number(value);
+        if (!Number.isFinite(timestamp)) throw new TypeError('Fake system time must be a valid date or timestamp');
+        currentTime = timestamp;
+      },
+      restore: function () {
+        g.setTimeout = original.setTimeout;
+        g.clearTimeout = original.clearTimeout;
+        g.setInterval = original.setInterval;
+        g.clearInterval = original.clearInterval;
+        if (original.requestAnimationFrame !== undefined) g.requestAnimationFrame = original.requestAnimationFrame;
+        if (original.cancelAnimationFrame !== undefined) g.cancelAnimationFrame = original.cancelAnimationFrame;
+        g.Date = original.Date;
+        fakeClock = null;
+      }
+    };
+    return mock;
+  };
+  mock.useRealTimers = function () {
+    if (fakeClock) fakeClock.restore();
+    return mock;
+  };
+  mock.advanceTimersByTime = function (ms) {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    fakeClock.advance(ms);
+  };
+  mock.advanceTimersByTimeAsync = async function (ms) {
+    mock.advanceTimersByTime(ms);
+    await Promise.resolve();
+  };
+  mock.runOnlyPendingTimers = function () {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    fakeClock.runPending();
+  };
+  mock.runAllTimers = function () {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    fakeClock.runAll();
+  };
+  mock.runAllTimersAsync = async function () {
+    mock.runAllTimers();
+    await Promise.resolve();
+  };
+  mock.clearAllTimers = function () {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    fakeClock.clear();
+  };
+  mock.getTimerCount = function () {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    return fakeClock.count();
+  };
+  mock.setSystemTime = function (time) {
+    if (!fakeClock) throw new Error('Fake timers are not enabled');
+    fakeClock.setNow(time);
+  };
+  mock.now = function () {
+    return fakeClock ? fakeClock.now() : realDateNow();
+  };
 
   var api = {
     describe: describe,
